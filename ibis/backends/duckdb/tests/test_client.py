@@ -145,8 +145,8 @@ def test_create_table_with_timestamp_scales(con, scale, expected_scale):
 def test_config_options(con):
     a_first = {"a": [None, 1]}
     a_last = {"a": [1, None]}
-    nulls_first = pa.Table.from_pydict(a_first, schema=pa.schema([("a", pa.float64())]))
-    nulls_last = pa.Table.from_pydict(a_last, schema=pa.schema([("a", pa.float64())]))
+    nulls_first = pa.Table.from_pydict(a_first, schema=pa.schema([("a", pa.int64())]))
+    nulls_last = pa.Table.from_pydict(a_last, schema=pa.schema([("a", pa.int64())]))
 
     t = ibis.memtable(a_last)
 

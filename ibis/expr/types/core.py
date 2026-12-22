@@ -259,11 +259,13 @@ class Expr(Immutable, Coercible):
         >>> result1
         r0 := InMemoryTable
         data:
-            PandasDataFrameProxy:
-                a  b
-            0   5  a
-            1  10  b
-            2  15  c
+            PyArrowTableProxy:
+            pyarrow.Table
+            a: int64
+            b: string
+            ----
+            a: [[5,10,15]]
+            b: [["a","b","c"]]
         a: r0.a + 1 * 2
 
         >>> result2 = g(f(t.a))  # equivalent to the above

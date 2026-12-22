@@ -9,7 +9,7 @@ import itertools
 import numbers
 import operator
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypeVar, Union, overload
 
 import ibis.expr.builders as bl
@@ -352,6 +352,9 @@ def memtable(
         `polars.DataFrame`), or any data accepted by the `pandas.DataFrame`
         constructor (e.g. a list of dicts).
 
+        `NaN` and null are distinct in Python and pyarrow data, but `NaN` is
+        treated as null in numpy and pandas data.
+
         Note that ibis objects (e.g. `MapValue`) may not be passed in as part
         of `data` and will result in an error.
 
@@ -376,19 +379,23 @@ def memtable(
     >>> t
     InMemoryTable
       data:
-        PandasDataFrameProxy:
-             a
-          0  1
-          1  2
+        PyArrowTableProxy:
+          pyarrow.Table
+          a: int64
+          ----
+          a: [[1,2]]
 
     >>> t = ibis.memtable([{"a": 1, "b": "foo"}, {"a": 2, "b": "baz"}])
     >>> t
     InMemoryTable
       data:
-        PandasDataFrameProxy:
-             a    b
-          0  1  foo
-          1  2  baz
+        PyArrowTableProxy:
+          pyarrow.Table
+          a: int64
+          b: string
+          ----
+          a: [[1,2]]
+          b: [["foo","baz"]]
 
     Create a table literal without column names embedded in the data and pass
     `columns`
@@ -397,10 +404,13 @@ def memtable(
     >>> t
     InMemoryTable
       data:
-        PandasDataFrameProxy:
-             a    b
-          0  1  foo
-          1  2  baz
+        PyArrowTableProxy:
+          pyarrow.Table
+          a: int64
+          b: string
+          ----
+          a: [[1,2]]
+          b: [["foo","baz"]]
 
     Create a table literal without column names embedded in the data. Ibis
     generates column names if none are provided.
@@ -409,10 +419,13 @@ def memtable(
     >>> t
     InMemoryTable
       data:
-        PandasDataFrameProxy:
-             col0 col1
-          0     1  foo
-          1     2  baz
+        PyArrowTableProxy:
+          pyarrow.Table
+          col0: int64
+          col1: string
+          ----
+          col0: [[1,2]]
+          col1: [["foo","baz"]]
 
     """
     if columns is not None and schema is not None:
@@ -478,21 +491,23 @@ def _memtable(
             schema=ibis.schema(schema).to_pyarrow() if schema is not None else None,
         )
     else:
+        from ibis.formats.pyarrow import table_from_python
+
+        if columns is not None:
+            columns = list(columns)
+        if isinstance(data, Iterator):
+            # both of the attempts below need to be able to consume the data
+            data = list(data)
+
+        table = table_from_python(data, columns=columns, schema=schema)
+        if table is not None:
+            return _memtable(table, schema=schema)
+
         import pandas as pd
-        import pyarrow as pa
 
-        names = columns or (ibis.schema(schema).names if schema is not None else None)
-        if isinstance(data, Mapping) and data:
-            selected = {name: data.get(name) for name in names or data}
-            if all(
-                isinstance(name, str) and isinstance(col, (pa.Array, pa.ChunkedArray))
-                for name, col in selected.items()
-            ):
-                # pandas can't tell NaN from null, and turns nullable integers
-                # into floats, so keep pyarrow data in pyarrow
-                return _memtable(pa.table(selected), schema=schema)
-
-        data = pd.DataFrame(data, columns=names)
+        data = pd.DataFrame(
+            data, columns=columns or (schema.names if schema is not None else None)
+        )
     return _memtable(data, columns=columns, schema=schema)
 
 

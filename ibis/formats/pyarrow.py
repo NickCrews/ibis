@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
@@ -335,6 +336,115 @@ class PyArrowData(DataMapper):
             cls.convert_column(table[name], dtype) for name, dtype in schema.items()
         ]
         return pa.Table.from_arrays(arrays, schema=desired_schema)
+
+
+def _is_numpy_or_pandas(typ: type) -> bool:
+    return any(
+        base.__module__.partition(".")[0] in ("numpy", "pandas") for base in typ.__mro__
+    )
+
+
+def _column_from_python(
+    values: Any, dtype: dt.DataType | None
+) -> pa.Array | pa.ChunkedArray | None:
+    """Convert a single column to pyarrow, or return `None` if that isn't possible."""
+    if _is_numpy_or_pandas(type(values)):
+        return None
+
+    typ = None if dtype is None else PyArrowType.from_ibis(dtype)
+
+    if not isinstance(values, (pa.Array, pa.ChunkedArray)):
+        if hasattr(values, "__arrow_c_stream__"):
+            values = pa.chunked_array(values)
+        elif hasattr(values, "__arrow_c_array__"):
+            values = pa.array(values)
+        elif isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
+            return None
+        else:
+            values = list(values)
+            # numpy and pandas scalars have their own missing values and
+            # resolutions, which pyarrow either rejects or truncates
+            types = set(map(type, values))
+            if any(map(_is_numpy_or_pandas, types)):
+                return None
+            # pyarrow silently truncates python floats when asked for integers
+            if typ is not None and pa.types.is_integer(typ) and float in types:
+                return None
+            return pa.array(values, type=typ, from_pandas=False)
+
+    return values if typ is None or values.type == typ else values.cast(typ)
+
+
+def _columns_from_rows(
+    rows: Sequence[Any], names: Sequence[str] | None
+) -> dict[str, Any] | None:
+    """Pivot rows into a mapping of columns, or return `None` if that isn't possible."""
+    if not rows:
+        return None if names is None else {name: [] for name in names}
+
+    if all(isinstance(row, Mapping) for row in rows):
+        if names is None:
+            # rows may have different keys: use all of them, in order of appearance
+            names = dict.fromkeys(key for row in rows for key in row)
+        return {name: [row.get(name) for row in rows] for name in names}
+
+    if not all(isinstance(row, (tuple, list)) for row in rows):
+        return None
+
+    width = len(rows[0])
+    if any(len(row) != width for row in rows):
+        return None
+    if names is None:
+        names = getattr(rows[0], "_fields", [f"col{i:d}" for i in range(width)])
+    if len(names) != width:
+        return None
+    return dict(zip(names, zip(*rows)))
+
+
+def table_from_python(
+    data: Any,
+    *,
+    columns: Sequence[str] | None = None,
+    schema: Schema | None = None,
+) -> pa.Table | None:
+    """Convert a mapping of columns, or a sequence of rows, to a pyarrow table.
+
+    Unlike pandas, this distinguishes NaN from null, and doesn't convert
+    integers to floats when there are nulls.
+
+    Returns `None` if `data` contains any numpy or pandas objects, or anything
+    else that can't be faithfully represented in pyarrow.
+    """
+    names = columns if schema is None else schema.names
+
+    if isinstance(data, Mapping):
+        if names is not None:
+            length = next((len(c) for c in data.values() if hasattr(c, "__len__")), 0)
+            data = {
+                name: data[name] if name in data else [None] * length for name in names
+            }
+    elif isinstance(data, (list, tuple)):
+        data = _columns_from_rows(data, names)
+    else:
+        return None
+
+    if (
+        not data
+        or not all(isinstance(name, str) for name in data)
+        or (names is not None and len(data) != len(names))
+    ):
+        return None
+
+    arrays = {}
+    try:
+        for name, values in data.items():
+            dtype = None if schema is None else schema[name]
+            if (array := _column_from_python(values, dtype)) is None:
+                return None
+            arrays[name] = array
+        return pa.table(arrays)
+    except (pa.ArrowException, TypeError, ValueError, OverflowError):
+        return None
 
 
 class PyArrowTableProxy(TableProxy[V]):

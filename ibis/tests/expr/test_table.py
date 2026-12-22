@@ -1943,6 +1943,54 @@ def test_memtable_from_mapping_of_pyarrow_selects_columns(kwargs):
     assert t.op().data.to_pyarrow(t.schema()).to_pydict() == {"b": [2]}
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"f": [1.0, float("nan"), None], "i": [2**60 + 1, None, 3]},
+        [
+            {"f": 1.0, "i": 2**60 + 1},
+            {"f": float("nan"), "i": None},
+            {"i": 3},
+        ],
+        iter([{"f": 1.0, "i": 2**60 + 1}, {"f": float("nan")}, {"i": 3}]),
+        [(1.0, 2**60 + 1), (float("nan"), None), (None, 3)],
+    ],
+    ids=["mapping", "dicts", "iterator", "tuples"],
+)
+def test_memtable_from_python_preserves_values(data):
+    pytest.importorskip("pyarrow")
+
+    t = ibis.memtable(data)
+    assert tuple(t.schema().types) == (dt.float64, dt.int64)
+
+    floats, ints = t.op().data.to_pyarrow(t.schema()).columns
+    assert floats.is_null().to_pylist() == [False, False, True]
+    assert ints.to_pylist() == [2**60 + 1, None, 3]
+
+
+@pytest.mark.parametrize("make", ["ndarray", "series", "scalar"])
+def test_memtable_nan_is_null_in_numpy_and_pandas(make):
+    np = pytest.importorskip("numpy")
+    pd = pytest.importorskip("pandas")
+
+    col = {
+        "ndarray": np.array([1.0, np.nan]),
+        "series": pd.Series([1.0, np.nan]),
+        "scalar": [1.0, np.float64("nan")],
+    }[make]
+    t = ibis.memtable({"f": col})
+    result = t.op().data.to_pyarrow(t.schema())
+    assert result["f"].is_null().to_pylist() == [False, True]
+
+
+def test_memtable_lossy_schema_raises():
+    pa = pytest.importorskip("pyarrow")
+
+    t = ibis.memtable({"a": [1.5]}, schema={"a": "int64"})
+    with pytest.raises(pa.ArrowInvalid):
+        t.op().data.to_pyarrow(t.schema())
+
+
 def test_memtable_filter():
     pytest.importorskip("pandas")
     # Mostly just a smoketest, this used to error on construction
